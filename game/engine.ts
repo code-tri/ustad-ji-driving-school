@@ -1,51 +1,43 @@
-import { ROAD_LEFT, ROAD_RIGHT, CAR_W } from "./constants";
+import { ROAD_HALF, CAR_HALF_W } from "./constants";
+import { newControls } from "./types";
 import type { Controls } from "./types";
 
+const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
+
 export class Engine {
-    carX = (ROAD_LEFT + ROAD_RIGHT) / 2;
+    carX = 0;
     carVX = 0;
-    tilt = 0;
-    scroll = 0;
-    speed = 260;
-    controls: Controls = {
-        left: false,
-        right: false,
-        gas: false,
-        brake: false,
-        horn: false,
-    };
+    steer = 0;
+    speed = 8; // metres per second
+    distance = 0;
+    yaw = 0; // head turn, + is left
+    pitch = 0; // head tilt, - is down
+    controls: Controls = newControls();
 
     update(dtRaw: number) {
         const dt = Math.min(dtRaw, 0.05);
         const c = this.controls;
 
-        // Steering with inertia, so the Mehran feels a bit slippery
-        const steer = (c.right ? 1 : 0) - (c.left ? 1 : 0);
-        this.carVX += steer * 1400 * dt;
-        this.carVX *= Math.pow(0.002, dt);
+        const s = (c.right ? 1 : 0) - (c.left ? 1 : 0);
+        this.steer += (s - this.steer) * Math.min(1, dt * 8);
+        this.carVX += s * 14 * dt;
+        this.carVX *= Math.pow(0.01, dt);
         this.carX += this.carVX * dt;
 
-        const minX = ROAD_LEFT + CAR_W / 2 + 4;
-        const maxX = ROAD_RIGHT - CAR_W / 2 - 4;
-        if (this.carX < minX) {
-            this.carX = minX;
-            this.carVX = 0;
-        }
-        if (this.carX > maxX) {
-            this.carX = maxX;
-            this.carVX = 0;
-        }
+        const lim = ROAD_HALF - CAR_HALF_W;
+        if (this.carX > lim) { this.carX = lim; this.carVX = 0; }
+        if (this.carX < -lim) { this.carX = -lim; this.carVX = 0; }
 
-        // Tilt follows steering
-        const targetTilt = (this.carVX / 233) * 0.18;
-        this.tilt += (targetTilt - this.tilt) * Math.min(1, dt * 10);
+        let target = 8;
+        if (c.gas) target = 12;
+        if (c.brake) target = 3;
+        this.speed += (target - this.speed) * Math.min(1, dt * 2.5);
+        this.distance += this.speed * dt;
 
-        // Speed
-        let target = 260;
-        if (c.gas) target += 120;
-        if (c.brake) target -= 150;
-        this.speed += (target - this.speed) * Math.min(1, dt * 3);
-
-        this.scroll += this.speed * dt;
+        const lx = clamp(c.lookX + c.dragX, -1, 1);
+        const ly = clamp(c.lookY + c.dragY, -1, 1);
+        const targetPitch = ly < 0 ? ly * 1.15 : ly * 0.25;
+        this.yaw += (lx * 1.5 - this.yaw) * Math.min(1, dt * 9);
+        this.pitch += (targetPitch - this.pitch) * Math.min(1, dt * 9);
     }
 }

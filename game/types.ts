@@ -4,4 +4,15 @@ export interface Controls {
     gas: boolean;
     brake: boolean;
     horn: boolean;
+    lookX: number; // keyboard: -1 right, +1 left
+    lookY: number; // keyboard: -1 down
+    dragX: number; // mouse/touch drag or look buttons
+    dragY: number;
+}
+
+export function newControls(): Controls {
+    return {
+        left: false, right: false, gas: false, brake: false, horn: false,
+        lookX: 0, lookY: 0, dragX: 0, dragY: 0,
+    };
 }
