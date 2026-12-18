@@ -16,3 +16,14 @@ export function newControls(): Controls {
         lookX: 0, lookY: 0, dragX: 0, dragY: 0,
     };
 }
+
+/* ---------- obstacles, events, effects ---------- */
+export type ObstacleKind = "pothole" | "breaker" | "thela" | "biker" | "corolla";
+
+// Things the engine tells the UI about (voice line + subtitle + sound effect)
+export type EventType =
+    | "pothole" | "breaker" | "bump" | "thela" | "biker" | "uncle"
+    | "bp_high" | "fail" | "pass" | "timeout"
+    | "crash_thela" | "crash_lamp" | "crash_pole" | "crash_shop";
+
+export type FlashKind = "dark" | "white" | "red" | "amber";
