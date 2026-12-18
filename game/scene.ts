@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { ROAD_HALF, SLOT_LEN, SLOT_COUNT } from "./constants";
+import { ROAD_HALF, SLOT_LEN, SLOT_COUNT, CAR_HALF_W } from "./constants";
 import type { Engine } from "./engine";
 
 /* ---------- cached helpers ---------- */
@@ -290,6 +290,51 @@ function buildShop(kind: number): Shop {
     return { g, anims };
 }
 
+/* ---------- street life: thelas, lamps, people ---------- */
+export interface Hazard {
+    kind: "thela" | "lamp" | "pole";
+    x: number; z: number; hw: number; hd: number;
+}
+interface Walker { g: THREE.Group; dir: number; arms: THREE.Group[]; phase: number }
+
+function buildThela(seed: number): Shop {
+    const g = new THREE.Group();
+    const anims: Anim[] = [];
+    const wood = 0x8d5a2b, dark = 0x6d4524;
+    g.add(box(0.9, 0.1, 1.8, wood, 0, 0.6, 0));
+    for (const sz of [-0.87, 0.87]) g.add(box(0.9, 0.25, 0.06, dark, 0, 0.75, sz));
+    for (const sx of [-0.42, 0.42]) g.add(box(0.06, 0.25, 1.8, dark, sx, 0.75, 0));
+    for (const sx of [-0.5, 0.5]) {
+        const w = cyl(0.3, 0.3, 0.06, 0x222222, sx, 0.3, 0.2);
+        w.rotation.z = Math.PI / 2;
+        g.add(w);
+    }
+    g.add(box(0.06, 0.06, 0.9, dark, 0, 0.55, 1.3));
+    const fruit = [[0xd32f2f, 0xf57c00], [0xf57c00, 0xfdd835], [0x7cb342, 0xd32f2f]][seed % 3];
+    for (let i = 0; i < 3; i++) {
+        g.add(ball(0.2, fruit[i % 2], 0, 0.88, -0.55 + i * 0.55));
+        g.add(ball(0.13, fruit[(i + 1) % 2], 0.1, 1.05, -0.55 + i * 0.55));
+    }
+    g.add(cyl(0.03, 0.03, 1.5, 0x444444, 0.38, 1.4, -0.8));
+    g.add(cyl(0, 0.95, 0.3, [0xe53935, 0x1e88e5, 0x43a047][seed % 3], 0.38, 2.2, -0.8, 8));
+    const v = person({ shirt: [0x7e57c2, 0x26a69a, 0xef6c00][seed % 3], pants: 0x37474f, cap: 0xffffff, mustache: true });
+    v.g.position.set(0.95, 0, 0.2);
+    v.g.rotation.y = -Math.PI / 2;
+    anims.push({ o: v.armR, base: -1.0, amp: 0.35, speed: 3, phase: Math.random() * 6 });
+    v.armL.rotation.x = -0.5;
+    g.add(v.g);
+    return { g, anims };
+}
+
+function buildLamp(side: number): THREE.Group {
+    const g = new THREE.Group();
+    g.add(cyl(0.07, 0.09, 5, 0x3d3d3d, 0, 2.5, 0));
+    g.add(box(1.1, 0.06, 0.06, 0x3d3d3d, -side * 0.5, 5.0, 0));
+    g.add(box(0.4, 0.1, 0.22, 0x555555, -side * 1.0, 4.97, 0));
+    g.add(box(0.34, 0.04, 0.18, glow(0xffe9a6), -side * 1.0, 4.9, 0));
+    return g;
+}
+
 /* ---------- cockpit ---------- */
 interface Cockpit {
     g: THREE.Group; wheel: THREE.Group; needle: THREE.Group; head: THREE.Group;
@@ -395,7 +440,14 @@ function buildCockpit(): Cockpit {
 }
 
 /* ---------- the scene ---------- */
-interface Slot { root: THREE.Group; shops: THREE.Group[]; anims: Anim[] }
+interface Slot {
+    root: THREE.Group;
+    items: THREE.Object3D[];
+    anims: Anim[];
+    hazards: Hazard[]; // change every time the slot is refilled
+    fixed: Hazard[]; // poles and street lights
+    walkers: Walker[];
+}
 
 export class GameScene {
     private renderer: THREE.WebGLRenderer;
@@ -405,9 +457,10 @@ export class GameScene {
     private cockpit: Cockpit;
     private slots: Slot[] = [];
     private dashes: THREE.Mesh[] = [];
+    private bits: { m: THREE.Mesh; v: THREE.Vector3; life: number }[] = [];
     private engine: Engine;
     private t = 0;
-    mood = 0; // 0 calm to 1 furious (hook up to the BP meter later)
+    mood = 0; // 0 calm to 1 furious (we hook this to the BP meter later)
 
     constructor(canvas: HTMLCanvasElement, engine: Engine) {
         this.engine = engine;
@@ -423,7 +476,6 @@ export class GameScene {
         sun.position.set(-5, 8, 3);
         this.scene.add(sun);
 
-        // Road, kerbs, sidewalks, ground
         this.scene.add(box(9, 0.1, 200, 0x34363a, 0, -0.05, -90));
         this.scene.add(box(60, 0.1, 200, 0x6b5a48, 0, -0.06, -90));
         for (const s of [-1, 1]) {
@@ -438,15 +490,20 @@ export class GameScene {
             }
         }
 
-        // Street slots: shops on both sides, electric poles and wires
         for (let i = 0; i < SLOT_COUNT; i++) {
-            const slot: Slot = { root: new THREE.Group(), shops: [], anims: [] };
+            const slot: Slot = { root: new THREE.Group(), items: [], anims: [], hazards: [], fixed: [], walkers: [] };
             slot.root.position.z = 4 - i * SLOT_LEN;
-            if (i % 2 === 0) {
-                for (const s of [-1, 1]) {
+            for (const s of [-1, 1]) {
+                if (i % 2 === 0) {
                     slot.root.add(box(0.18, 6, 0.18, 0x5a4a3a, s * 4.8, 3, 0));
                     slot.root.add(box(1.6, 0.08, 0.08, 0x5a4a3a, s * 4.8, 5.9, 0));
+                    slot.fixed.push({ kind: "pole", x: s * 4.8, z: 0, hw: 0.12, hd: 0.12 });
+                } else {
+                    slot.root.add(put(buildLamp(s), s * 4.85, 0.12, 0));
+                    slot.fixed.push({ kind: "lamp", x: s * 4.85, z: 0, hw: 0.12, hd: 0.12 });
                 }
+            }
+            if (i % 2 === 0) {
                 slot.root.add(box(10, 0.04, 0.04, 0x111111, 0, 5.6, 0));
                 slot.root.add(box(10, 0.04, 0.04, 0x111111, 0, 5.4, 0.3));
             }
@@ -455,7 +512,6 @@ export class GameScene {
             this.scene.add(slot.root);
         }
 
-        // Car + cockpit + camera (driver sits on the right, like in Pakistan)
         this.cockpit = buildCockpit();
         this.car.add(this.cockpit.g);
         this.camera.rotation.order = "YXZ";
@@ -465,16 +521,63 @@ export class GameScene {
     }
 
     private fill(slot: Slot) {
-        for (const s of slot.shops) slot.root.remove(s);
-        slot.shops = [];
+        for (const o of slot.items) slot.root.remove(o);
+        slot.items = [];
         slot.anims = [];
+        slot.hazards = [];
+        slot.walkers = [];
+        const add = (o: THREE.Object3D) => { slot.root.add(o); slot.items.push(o); };
+        const cols = [0x5c6bc0, 0x26a69a, 0xef6c00, 0x8d6e63, 0xad1457, 0x455a64];
+        const pick = () => cols[Math.floor(Math.random() * cols.length)];
+
         for (const side of [-1, 1]) {
             const shop = buildShop(Math.floor(Math.random() * 5));
             shop.g.position.x = side * (ROAD_HALF + 2.5);
             if (side === -1) shop.g.rotation.y = Math.PI;
-            slot.root.add(shop.g);
-            slot.shops.push(shop.g);
+            add(shop.g);
             slot.anims.push(...shop.anims);
+
+            let hasThela = false;
+            if (Math.random() < 0.65) {
+                hasThela = true;
+                const z = -3.2 + Math.random() * 2.4;
+                const t = buildThela(Math.floor(Math.random() * 3));
+                t.g.position.set(side * 5.55, 0.12, z);
+                if (side === -1) t.g.rotation.y = Math.PI;
+                add(t.g);
+                slot.anims.push(...t.anims);
+                slot.hazards.push({ kind: "thela", x: side * 5.55, z, hw: 0.55, hd: 0.95 });
+            }
+
+            // Shopper standing in front of the shop
+            const sh = person({ shirt: pick(), pants: 0x2b2f3a, skin: 0xb98a62 });
+            sh.g.position.set(side * 6.55, 0.12, 0.8 + Math.random() * 2.6);
+            sh.g.rotation.y = side === 1 ? Math.PI / 2 : -Math.PI / 2;
+            sh.armR.rotation.x = -0.7;
+            add(sh.g);
+
+            // Someone walking along the sidewalk
+            if (!hasThela && Math.random() < 0.7) {
+                const w = person({ shirt: pick(), pants: 0x37474f, skin: 0xc08a5a });
+                w.g.position.set(side * 6.2, 0.12, -3 + Math.random() * 6);
+                add(w.g);
+                slot.walkers.push({ g: w.g, dir: Math.random() < 0.5 ? 1 : -1, arms: [w.armR, w.armL], phase: Math.random() * 6 });
+            }
+        }
+    }
+
+    private spawnFruit(x: number, z: number) {
+        const cols = [0xd32f2f, 0xf57c00, 0x7cb342, 0xfdd835];
+        const sizes = [0.07, 0.09, 0.11];
+        for (let i = 0; i < 28; i++) {
+            const m = ball(sizes[i % 3], cols[i % 4], x, 1.0, z);
+            const dir = new THREE.Vector3(this.engine.carX + 0.4 - x, 0.4 + Math.random() * 1.5, 0.2 - z).normalize();
+            const v = dir.multiplyScalar(5 + Math.random() * 9);
+            v.x += (Math.random() - 0.5) * 4;
+            v.y += Math.random() * 3;
+            v.z += (Math.random() - 0.5) * 3;
+            this.scene.add(m);
+            this.bits.push({ m, v, life: 0 });
         }
     }
 
@@ -508,17 +611,66 @@ export class GameScene {
                 this.fill(s);
             }
             for (const a of s.anims) a.o.rotation.x = a.base + Math.sin(this.t * a.speed + a.phase) * a.amp;
+            for (const w of s.walkers) {
+                w.g.position.z += w.dir * 0.9 * dt;
+                if (w.g.position.z > 3.6) w.dir = -1;
+                if (w.g.position.z < -3.6) w.dir = 1;
+                w.g.rotation.y = w.dir > 0 ? 0 : Math.PI;
+                w.g.position.y = 0.12 + Math.abs(Math.sin(this.t * 6 + w.phase)) * 0.03;
+                w.arms[0].rotation.x = Math.sin(this.t * 6 + w.phase) * 0.6;
+                w.arms[1].rotation.x = -Math.sin(this.t * 6 + w.phase) * 0.6;
+            }
+        }
+
+        // Collisions: poles, street lights and sidewalk thelas
+        if (e.state === "playing") {
+            for (const s of this.slots) {
+                const z0 = s.root.position.z;
+                if (z0 < -8 || z0 > 8) continue;
+                for (const list of [s.fixed, s.hazards]) {
+                    for (const h of list) {
+                        const hz = z0 + h.z;
+                        if (Math.abs(e.carX - h.x) < CAR_HALF_W + h.hw && hz - h.hd < 0.6 && hz + h.hd > -2.0) {
+                            e.crash(h.kind);
+                            if (h.kind === "thela") this.spawnFruit(h.x, hz);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Flying fruit
+        for (let i = this.bits.length - 1; i >= 0; i--) {
+            const b = this.bits[i];
+            b.life += dt;
+            b.v.y -= 9 * dt;
+            b.m.position.addScaledVector(b.v, dt);
+            b.m.position.z += v;
+            if (b.m.position.y < 0.05) {
+                b.m.position.y = 0.05;
+                b.v.set(0, 0, 0);
+            }
+            if (b.life > 6) {
+                this.scene.remove(b.m);
+                this.bits.splice(i, 1);
+            }
         }
 
         this.car.position.x = e.carX;
         this.car.rotation.z = -e.carVX * 0.012;
         const ck = this.cockpit;
         ck.wheel.rotation.z = -e.steer * 0.8;
-        ck.needle.rotation.z = Math.max(-1.3, 1.2 - (e.speed / 14) * 2.4);
+        ck.needle.rotation.z = Math.max(-1.3, 1.2 - (e.speed / 22) * 2.4);
         ck.head.rotation.y = -0.9 + Math.sin(this.t * 28) * 0.06 * this.mood;
         ck.skin.color.lerpColors(CALM, ANGRY, this.mood);
 
-        this.camera.position.y = 1.25 + Math.sin(e.distance * 7) * 0.004 + Math.sin(e.distance * 2.3) * 0.003;
+        const sh = e.shake;
+        const bump = Math.sin(e.distance * 7) * 0.004 + Math.sin(e.distance * 2.3) * 0.003;
+        this.camera.position.set(
+            0.4 + (Math.random() - 0.5) * 0.1 * sh,
+            1.25 + bump + (Math.random() - 0.5) * 0.1 * sh,
+            0.2
+        );
         this.camera.rotation.set(e.pitch, e.yaw, 0);
         this.renderer.render(this.scene, this.camera);
     }
